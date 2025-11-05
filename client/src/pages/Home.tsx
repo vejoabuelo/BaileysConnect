@@ -1,151 +1,198 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import { socketService } from "@/lib/socket";
 import ConnectionStatus from "@/components/ConnectionStatus";
-import ConversationList, { Conversation } from "@/components/ConversationList";
-import MessageThread, { Message } from "@/components/MessageThread";
+import ConversationList from "@/components/ConversationList";
+import MessageThread from "@/components/MessageThread";
 import QRCodeModal from "@/components/QRCodeModal";
 import EmptyState from "@/components/EmptyState";
 import ThemeToggle from "@/components/ThemeToggle";
+import { useToast } from "@/hooks/use-toast";
+
+interface Message {
+  id: string;
+  conversationId: string;
+  text: string;
+  timestamp: string;
+  fromMe: boolean;
+  status?: "sent" | "delivered" | "read";
+}
+
+interface Conversation {
+  id: string;
+  contactName: string;
+  phoneNumber: string;
+  lastMessage: string;
+  lastMessageTime: string;
+  unreadCount: number;
+}
+
+interface ConnectionStatusType {
+  status: "connected" | "connecting" | "disconnected";
+  phoneNumber?: string;
+  qrCode?: string;
+}
 
 export default function Home() {
-  const [connectionStatus, setConnectionStatus] = useState<"connected" | "connecting" | "disconnected">("connected");
-  const [phoneNumber] = useState("+55 11 98765-4321");
+  const [activeConversationId, setActiveConversationId] = useState<string | undefined>();
   const [showQR, setShowQR] = useState(false);
-  const [activeConversationId, setActiveConversationId] = useState<string | undefined>("1");
+  const [qrCodeData, setQRCodeData] = useState<string | undefined>();
+  const { toast } = useToast();
 
-  const [conversations] = useState<Conversation[]>([
-    {
-      id: "1",
-      contactName: "João Silva",
-      phoneNumber: "+55 11 98765-4321",
-      lastMessage: "Obrigado pelo atendimento!",
-      timestamp: "14:32",
-      unreadCount: 2,
-    },
-    {
-      id: "2",
-      contactName: "Maria Santos",
-      phoneNumber: "+55 21 99876-5432",
-      lastMessage: "Quando chega meu pedido?",
-      timestamp: "13:15",
-      unreadCount: 0,
-    },
-    {
-      id: "3",
-      contactName: "Pedro Oliveira",
-      phoneNumber: "+55 31 91234-5678",
-      lastMessage: "Gostaria de mais informações sobre o produto",
-      timestamp: "Ontem",
-      unreadCount: 5,
-    },
-    {
-      id: "4",
-      contactName: "Ana Costa",
-      phoneNumber: "+55 41 97654-3210",
-      lastMessage: "Qual o prazo de entrega?",
-      timestamp: "Ontem",
-      unreadCount: 0,
-    },
-    {
-      id: "5",
-      contactName: "Carlos Mendes",
-      phoneNumber: "+55 51 96543-2109",
-      lastMessage: "Pode me enviar o catálogo completo?",
-      timestamp: "Seg",
-      unreadCount: 1,
-    },
-  ]);
-
-  const [messagesByConversation] = useState<{ [key: string]: Message[] }>({
-    "1": [
-      {
-        id: "1",
-        text: "Olá! Gostaria de saber mais sobre seus produtos.",
-        timestamp: "Hoje 14:30",
-        fromMe: false,
-      },
-      {
-        id: "2",
-        text: "Olá! Claro, ficarei feliz em ajudar. Qual produto te interessa?",
-        timestamp: "Hoje 14:31",
-        fromMe: true,
-        status: "read",
-      },
-      {
-        id: "3",
-        text: "Estou procurando informações sobre o produto X.",
-        timestamp: "Hoje 14:32",
-        fromMe: false,
-      },
-      {
-        id: "4",
-        text: "Excelente escolha! O produto X tem as seguintes características: alta qualidade, garantia de 2 anos e entrega rápida.",
-        timestamp: "Hoje 14:32",
-        fromMe: true,
-        status: "delivered",
-      },
-      {
-        id: "5",
-        text: "Quanto custa?",
-        timestamp: "Hoje 14:33",
-        fromMe: false,
-      },
-      {
-        id: "6",
-        text: "O valor é R$ 299,90 com frete grátis para sua região!",
-        timestamp: "Hoje 14:33",
-        fromMe: true,
-        status: "read",
-      },
-      {
-        id: "7",
-        text: "Obrigado pelo atendimento!",
-        timestamp: "Hoje 14:34",
-        fromMe: false,
-      },
-    ],
-    "2": [
-      {
-        id: "1",
-        text: "Quando chega meu pedido?",
-        timestamp: "Hoje 13:15",
-        fromMe: false,
-      },
-      {
-        id: "2",
-        text: "Deixe-me verificar para você! Qual o número do seu pedido?",
-        timestamp: "Hoje 13:16",
-        fromMe: true,
-        status: "read",
-      },
-    ],
-    "3": [
-      {
-        id: "1",
-        text: "Gostaria de mais informações sobre o produto",
-        timestamp: "Ontem 16:20",
-        fromMe: false,
-      },
-    ],
+  const { data: statusData } = useQuery<ConnectionStatusType>({
+    queryKey: ["/api/whatsapp/status"],
+    refetchInterval: 5000,
   });
 
+  const { data: conversations = [] } = useQuery<Conversation[]>({
+    queryKey: ["/api/conversations"],
+    refetchInterval: 3000,
+  });
+
+  const { data: messages = [] } = useQuery<Message[]>({
+    queryKey: ["/api/conversations", activeConversationId, "messages"],
+    enabled: !!activeConversationId,
+  });
+
+  const connectMutation = useMutation({
+    mutationFn: async () => {
+      return await apiRequest("POST", "/api/whatsapp/connect");
+    },
+    onSuccess: () => {
+      setShowQR(true);
+      toast({
+        title: "Conectando...",
+        description: "Escaneie o QR Code para conectar",
+      });
+    },
+  });
+
+  const logoutMutation = useMutation({
+    mutationFn: async () => {
+      return await apiRequest("POST", "/api/whatsapp/logout");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/whatsapp/status"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+      setActiveConversationId(undefined);
+      toast({
+        title: "Desconectado",
+        description: "WhatsApp desconectado com sucesso",
+      });
+    },
+  });
+
+  const sendMessageMutation = useMutation({
+    mutationFn: async ({ conversationId, text }: { conversationId: string; text: string }) => {
+      return await apiRequest("POST", "/api/messages/send", { conversationId, text });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations", activeConversationId, "messages"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+    },
+    onError: () => {
+      toast({
+        title: "Erro",
+        description: "Falha ao enviar mensagem",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const markAsReadMutation = useMutation({
+    mutationFn: async (conversationId: string) => {
+      return await apiRequest("POST", `/api/conversations/${conversationId}/read`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+    },
+  });
+
+  useEffect(() => {
+    const socket = socketService.connect();
+
+    socket.on("whatsapp:status", (status: ConnectionStatusType) => {
+      queryClient.setQueryData(["/api/whatsapp/status"], status);
+      
+      if (status.status === "connected") {
+        setShowQR(false);
+        setQRCodeData(undefined);
+        toast({
+          title: "Conectado!",
+          description: `WhatsApp conectado: ${status.phoneNumber}`,
+        });
+      } else if ((status as any).error) {
+        setShowQR(false);
+        setQRCodeData(undefined);
+        toast({
+          title: "Erro na conexão",
+          description: "Falha ao conectar ao WhatsApp. Tente novamente.",
+          variant: "destructive",
+        });
+      }
+    });
+
+    socket.on("whatsapp:qr", (qrCode: string) => {
+      setQRCodeData(qrCode);
+    });
+
+    socket.on("whatsapp:message", () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+      if (activeConversationId) {
+        queryClient.invalidateQueries({ queryKey: ["/api/conversations", activeConversationId, "messages"] });
+      }
+    });
+
+    return () => {
+      socket.off("whatsapp:status");
+      socket.off("whatsapp:qr");
+      socket.off("whatsapp:message");
+    };
+  }, [activeConversationId, toast]);
+
+  useEffect(() => {
+    const socket = socketService.getSocket();
+    if (socket) {
+      socket.emit("set-active-conversation", activeConversationId || null);
+    }
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    if (activeConversationId) {
+      markAsReadMutation.mutate(activeConversationId);
+    }
+  }, [activeConversationId]);
+
   const handleShowQR = () => {
-    setShowQR(true);
-    console.log("Show QR modal");
+    connectMutation.mutate();
   };
 
   const handleLogout = () => {
-    setConnectionStatus("disconnected");
-    setActiveConversationId(undefined);
-    console.log("Logout clicked");
+    logoutMutation.mutate();
   };
 
   const handleSendMessage = (text: string) => {
-    console.log("Send message:", text);
+    if (activeConversationId) {
+      sendMessageMutation.mutate({ conversationId: activeConversationId, text });
+    }
   };
 
-  const activeConversation = conversations.find(
-    (c) => c.id === activeConversationId
-  );
+  const handleSelectConversation = (id: string) => {
+    setActiveConversationId(id);
+  };
+
+  const activeConversation = conversations.find((c) => c.id === activeConversationId);
+
+  const formattedConversations = conversations.map((conv) => ({
+    ...conv,
+    timestamp: formatTimestamp(conv.lastMessageTime),
+  }));
+
+  const formattedMessages = messages.map((msg) => ({
+    ...msg,
+    timestamp: formatMessageTimestamp(msg.timestamp),
+  }));
 
   return (
     <div className="flex flex-col h-screen">
@@ -155,8 +202,8 @@ export default function Home() {
       </div>
 
       <ConnectionStatus
-        status={connectionStatus}
-        phoneNumber={connectionStatus === "connected" ? phoneNumber : undefined}
+        status={statusData?.status || "disconnected"}
+        phoneNumber={statusData?.phoneNumber}
         onShowQR={handleShowQR}
         onLogout={handleLogout}
       />
@@ -164,9 +211,9 @@ export default function Home() {
       <div className="flex flex-1 overflow-hidden">
         <div className="w-80 bg-sidebar border-r border-sidebar-border flex-shrink-0">
           <ConversationList
-            conversations={conversations}
+            conversations={formattedConversations}
             activeConversationId={activeConversationId}
-            onSelectConversation={setActiveConversationId}
+            onSelectConversation={handleSelectConversation}
           />
         </div>
 
@@ -175,11 +222,11 @@ export default function Home() {
             <MessageThread
               contactName={activeConversation.contactName}
               phoneNumber={activeConversation.phoneNumber}
-              messages={messagesByConversation[activeConversation.id] || []}
+              messages={formattedMessages}
               onSendMessage={handleSendMessage}
             />
           ) : (
-            <EmptyState type="no-messages" />
+            <EmptyState type={conversations.length === 0 ? "no-conversations" : "no-messages"} />
           )}
         </div>
       </div>
@@ -187,8 +234,45 @@ export default function Home() {
       <QRCodeModal
         open={showQR}
         onClose={() => setShowQR(false)}
-        qrCode="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        qrCode={qrCodeData}
+        loading={connectMutation.isPending && !qrCodeData}
       />
     </div>
   );
+}
+
+function formatTimestamp(timestamp: string): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const diff = now.getTime() - date.getTime();
+  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+
+  if (days === 0) {
+    return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  } else if (days === 1) {
+    return "Ontem";
+  } else if (days < 7) {
+    return date.toLocaleDateString("pt-BR", { weekday: "short" });
+  } else {
+    return date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  }
+}
+
+function formatMessageTimestamp(timestamp: string): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const isToday = date.toDateString() === now.toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const isYesterday = date.toDateString() === yesterday.toDateString();
+
+  const dateStr = isToday
+    ? "Hoje"
+    : isYesterday
+    ? "Ontem"
+    : date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+
+  const timeStr = date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+  return `${dateStr} ${timeStr}`;
 }
